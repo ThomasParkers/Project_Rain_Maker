@@ -3,38 +3,203 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ESP32 RainMaker Remote</title>
+  <title>ESP32 RainMaker Project</title>
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <style>
-    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 2rem; }
-    .card { max-width: 480px; margin: auto; background: #1e293b; border-radius: 12px; padding: 1.5rem; }
-    .row { display: flex; justify-content: space-between; align-items: center; margin: 1rem 0; }
-    button { background: #38bdf8; color: #0f172a; border: none; padding: 0.6rem 1.1rem; border-radius: 8px; font-weight: 600; cursor: pointer; }
-    .muted { color: #94a3b8; font-size: 0.9rem; }
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #162032;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      gap: 1.5rem;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 1.5rem;
+      min-height: 100vh;
+      align-items: start;
+    }
+
+    /* Left Bluetooth Rectangular Box, Split in Half */
+    .bt-box {
+      display: flex;
+      flex-direction: column;
+      height: 540px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .bt-half {
+      flex: 1 1 50%;
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .bt-half + .bt-half {
+      border-top: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .bt-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.65rem;
+    }
+    .bt-title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    .bt-list {
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding-right: 2px;
+    }
+    .bt-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.55rem 0.65rem;
+      background: rgba(15, 23, 42, 0.55);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.85rem;
+    }
+    .bt-meta { min-width: 0; }
+    .bt-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bt-sub { font-size: 0.75rem; color: var(--muted); }
+    .badge {
+      display: inline-block;
+      font-size: 0.72rem;
+      padding: 0.15rem 0.45rem;
+      border-radius: 999px;
+      background: rgba(34, 197, 94, 0.18);
+      color: var(--ok);
+      margin-top: 0.35rem;
+    }
+
+    /* Center Action Commands */
+    .center-area {
+      display: flex;
+      justify-content: center;
+      padding-top: 1rem;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.5rem;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 1.1rem 0;
+    }
+    button {
+      background: var(--accent);
+      color: #0f172a;
+      border: none;
+      padding: 0.55rem 0.95rem;
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    button.secondary {
+      background: #334155;
+      color: var(--text);
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+
+    @media (max-width: 820px) {
+      .layout { grid-template-columns: 1fr; }
+      .bt-box { height: 420px; }
+    }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>Project RainMaker</h1>
-    <p class="muted" id="status">Disconnected</p>
-    <div class="row">
-      <span>Relay / LED Output</span>
-      <button id="toggleBtn" disabled>Toggle</button>
-    </div>
-    <div class="row">
-      <span>Device State</span>
-      <strong id="stateText">--</strong>
-    </div>
+  <div class="layout">
+    <!-- Left Bluetooth Box (Split 50/50) -->
+    <aside class="bt-box" aria-label="Bluetooth Devices">
+      <!-- Upper Half: Connected & Currently Paired -->
+      <section class="bt-half">
+        <div class="bt-header">
+          <span class="bt-title">Connected / Paired</span>
+          <button class="secondary" id="disconnectBtBtn" disabled>Disconnect</button>
+        </div>
+        <div id="pairedBox" class="bt-list">
+          <div class="muted">No device connected yet.</div>
+        </div>
+      </section>
+
+      <!-- Lower Half: Other Active Bluetooth Devices -->
+      <section class="bt-half">
+        <div class="bt-header">
+          <span class="bt-title">Other Active BT</span>
+          <button id="scanBtBtn">Scan</button>
+        </div>
+        <div id="activeBtList" class="bt-list">
+          <div class="muted">Click Scan to find nearby BLE devices.</div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Main Center Action Commands (Unchanged Focus) -->
+    <main class="center-area">
+      <div class="card">
+        <h1>Project RainMaker</h1>
+        <p class="muted" id="status">Disconnected</p>
+        <div class="row">
+          <span>Relay / LED Output</span>
+          <button id="toggleBtn" disabled>Toggle</button>
+        </div>
+        <div class="row">
+          <span>Device State</span>
+          <strong id="stateText">--</strong>
+        </div>
+        <div class="row">
+          <span>Last BT Telemetry</span>
+          <strong id="btTelemetry">--</strong>
+        </div>
+      </div>
+    </main>
   </div>
 
   <script>
-    // Replace with your broker's WSS URL (e.g. wss://YOUR_CLUSTER.s1.eu.hivemq.cloud:8884/mqtt)
+    // --- MQTT Remote Control (Existing) ---
     const BROKER_WSS_URL = "wss://broker.hivemq.com:8884/mqtt";
     const TOPIC_CMD   = "rainmaker/dain-demo-01/cmd";
     const TOPIC_STATE = "rainmaker/dain-demo-01/state";
 
     let currentPower = false;
-    const client = mqtt.connect(BROKER_WSS_URL, {
+    const mqttClient = mqtt.connect(BROKER_WSS_URL, {
       clientId: "web-" + Math.random().toString(16).slice(2, 10),
       clean: true,
       reconnectPeriod: 3000
@@ -44,13 +209,13 @@
     const stateEl  = document.getElementById("stateText");
     const btnEl    = document.getElementById("toggleBtn");
 
-    client.on("connect", () => {
+    mqttClient.on("connect", () => {
       statusEl.textContent = "Connected to broker (remote ready)";
       btnEl.disabled = false;
-      client.subscribe(TOPIC_STATE);
+      mqttClient.subscribe(TOPIC_STATE);
     });
 
-    client.on("message", (topic, payload) => {
+    mqttClient.on("message", (topic, payload) => {
       if (topic === TOPIC_STATE) {
         const msg = payload.toString().trim().toUpperCase();
         currentPower = msg === "ON" || msg === "1" || msg === "TRUE";
@@ -59,14 +224,137 @@
     });
 
     btnEl.addEventListener("click", () => {
-      const next = currentPower ? "OFF" : "ON";
-      client.publish(TOPIC_CMD, next, { retain: true });
+      mqttClient.publish(TOPIC_CMD, currentPower ? "OFF" : "ON", { retain: true });
     });
 
-    client.on("offline", () => {
+    mqttClient.on("offline", () => {
       statusEl.textContent = "Broker offline / reconnecting...";
       btnEl.disabled = true;
     });
+
+    // --- Web Bluetooth (Upper = Connected/Paired, Lower = Active Nearby) ---
+    const STORAGE_KEY = "rainmaker_last_bt_device";
+    const pairedBox = document.getElementById("pairedBox");
+    const activeBtList = document.getElementById("activeBtList");
+    const scanBtBtn = document.getElementById("scanBtBtn");
+    const disconnectBtBtn = document.getElementById("disconnectBtBtn");
+    const btTelemetryEl = document.getElementById("btTelemetry");
+
+    let activeDevice = null;
+    const discoveredDevices = new Map(); // id -> { id, name, device }
+
+    function getSavedPaired() {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"); }
+      catch { return null; }
+    }
+
+    function renderPaired() {
+      const saved = getSavedPaired();
+      const connected = activeDevice && activeDevice.gatt && activeDevice.gatt.connected;
+
+      if (!connected && !saved) {
+        pairedBox.innerHTML = '<div class="muted">No paired or connected device.</div>';
+        disconnectBtBtn.disabled = true;
+        return;
+      }
+
+      const name = connected ? (activeDevice.name || "Unnamed BLE") : saved.name;
+      const id = connected ? activeDevice.id : saved.id;
+      const statusBadge = connected ? '<span class="badge">Connected</span>' : '<span class="bt-sub">Paired (disconnected)</span>';
+
+      pairedBox.innerHTML = `
+        <div class="bt-item">
+          <div class="bt-meta">
+            <div class="bt-name">${escapeHtml(name)}</div>
+            <div class="bt-sub">${escapeHtml(id)}</div>
+            ${statusBadge}
+          </div>
+          <button class="secondary" id="forgetBtBtn">Forget</button>
+        </div>
+      `;
+      disconnectBtBtn.disabled = !connected;
+
+      document.getElementById("forgetBtBtn").addEventListener("click", () => {
+        if (activeDevice?.gatt?.connected) activeDevice.gatt.disconnect();
+        localStorage.removeItem(STORAGE_KEY);
+        activeDevice = null;
+        renderPaired();
+        renderActiveList();
+      });
+    }
+
+    function renderActiveList() {
+      const items = [...discoveredDevices.values()].filter(d => !activeDevice || d.id !== activeDevice.id);
+      if (!items.length) {
+        activeBtList.innerHTML = '<div class="muted">No other active devices listed. Click Scan.</div>';
+        return;
+      }
+      activeBtList.innerHTML = items.map(d => `
+        <div class="bt-item">
+          <div class="bt-meta">
+            <div class="bt-name">${escapeHtml(d.name)}</div>
+            <div class="bt-sub">${escapeHtml(d.id)}</div>
+          </div>
+          <button data-connect-id="${escapeHtml(d.id)}">Connect</button>
+        </div>
+      `).join("");
+
+      activeBtList.querySelectorAll("button[data-connect-id]").forEach(btn => {
+        btn.addEventListener("click", () => connectDevice(btn.dataset.connectId));
+      });
+    }
+
+    async function connectDevice(id) {
+      const entry = discoveredDevices.get(id);
+      if (!entry?.device) return;
+      try {
+        const device = entry.device;
+        device.addEventListener("gattserverdisconnected", () => renderPaired());
+        await device.gatt.connect();
+        activeDevice = device;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ id: device.id, name: device.name || "Unnamed BLE" }));
+        btTelemetryEl.textContent = `BT connected: ${device.name || device.id}`;
+        renderPaired();
+        renderActiveList();
+      } catch (err) {
+        btTelemetryEl.textContent = `BT error: ${err.message}`;
+      }
+    }
+
+    scanBtBtn.addEventListener("click", async () => {
+      if (!navigator.bluetooth) {
+        activeBtList.innerHTML = '<div class="muted">Web Bluetooth not supported in this browser. Use Chrome/Edge on desktop or Android.</div>';
+        return;
+      }
+      try {
+        // Opens browser BLE chooser; acceptAllDevices lets you pick nearby advertising devices
+        const device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: ["4fafc201-1fb5-459e-8fcc-c5c9c331914b"]
+        });
+        const entry = { id: device.id, name: device.name || "Unnamed BLE", device };
+        discoveredDevices.set(device.id, entry);
+        renderActiveList();
+        await connectDevice(device.id);
+      } catch (err) {
+        if (err.name !== "NotFoundError") {
+          activeBtList.innerHTML = `<div class="muted">Scan cancelled/error: ${escapeHtml(err.message)}</div>`;
+        }
+      }
+    });
+
+    disconnectBtBtn.addEventListener("click", () => {
+      if (activeDevice?.gatt?.connected) activeDevice.gatt.disconnect();
+      renderPaired();
+      renderActiveList();
+    });
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    }
+
+    renderPaired();
+    renderActiveList();
   </script>
 </body>
 </html>
