@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32 RainMaker Project</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 2rem; }
+    .card { max-width: 480px; margin: auto; background: #1e293b; border-radius: 12px; padding: 1.5rem; }
+    .row { display: flex; justify-content: space-between; align-items: center; margin: 1rem 0; }
+    button { background: #38bdf8; color: #0f172a; border: none; padding: 0.6rem 1.1rem; border-radius: 8px; font-weight: 600; cursor: pointer; }
+    .muted { color: #94a3b8; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Project RainMaker</h1>
+    <p class="muted" id="status">Connecting to ESP32...</p>
+    <div class="row">
+      <span>Relay / LED Output</span>
+      <button id="toggleBtn" onclick="toggleDevice()">Toggle</button>
+    </div>
+    <div class="row">
+      <span>Device State</span>
+      <strong id="stateText">--</strong>
+    </div>
+  </div>
+
+  <script>
+    async function refreshState() {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+      document.getElementById('stateText').textContent = data.power ? 'ON' : 'OFF';
+      document.getElementById('status').textContent = 'IP: ' + data.ip + ' | RSSI: ' + data.rssi + ' dBm';
+    }
+
+    async function toggleDevice() {
+      await fetch('/api/toggle', { method: 'POST' });
+      refreshState();
+    }
+
+    refreshState();
+    setInterval(refreshState, 3000);
+  </script>
+</body>
+</html>
