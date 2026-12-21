@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ESP32 RainMaker Project</title>
+  <title>ESP32 RainMaker Remote</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <style>
     body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 2rem; }
     .card { max-width: 480px; margin: auto; background: #1e293b; border-radius: 12px; padding: 1.5rem; }
@@ -15,10 +16,10 @@
 <body>
   <div class="card">
     <h1>Project RainMaker</h1>
-    <p class="muted" id="status">Connecting to ESP32...</p>
+    <p class="muted" id="status">Disconnected</p>
     <div class="row">
       <span>Relay / LED Output</span>
-      <button id="toggleBtn" onclick="toggleDevice()">Toggle</button>
+      <button id="toggleBtn" disabled>Toggle</button>
     </div>
     <div class="row">
       <span>Device State</span>
@@ -27,20 +28,45 @@
   </div>
 
   <script>
-    async function refreshState() {
-      const res = await fetch('/api/state');
-      const data = await res.json();
-      document.getElementById('stateText').textContent = data.power ? 'ON' : 'OFF';
-      document.getElementById('status').textContent = 'IP: ' + data.ip + ' | RSSI: ' + data.rssi + ' dBm';
-    }
+    // Replace with your broker's WSS URL (e.g. wss://YOUR_CLUSTER.s1.eu.hivemq.cloud:8884/mqtt)
+    const BROKER_WSS_URL = "wss://broker.hivemq.com:8884/mqtt";
+    const TOPIC_CMD   = "rainmaker/dain-demo-01/cmd";
+    const TOPIC_STATE = "rainmaker/dain-demo-01/state";
 
-    async function toggleDevice() {
-      await fetch('/api/toggle', { method: 'POST' });
-      refreshState();
-    }
+    let currentPower = false;
+    const client = mqtt.connect(BROKER_WSS_URL, {
+      clientId: "web-" + Math.random().toString(16).slice(2, 10),
+      clean: true,
+      reconnectPeriod: 3000
+    });
 
-    refreshState();
-    setInterval(refreshState, 3000);
+    const statusEl = document.getElementById("status");
+    const stateEl  = document.getElementById("stateText");
+    const btnEl    = document.getElementById("toggleBtn");
+
+    client.on("connect", () => {
+      statusEl.textContent = "Connected to broker (remote ready)";
+      btnEl.disabled = false;
+      client.subscribe(TOPIC_STATE);
+    });
+
+    client.on("message", (topic, payload) => {
+      if (topic === TOPIC_STATE) {
+        const msg = payload.toString().trim().toUpperCase();
+        currentPower = msg === "ON" || msg === "1" || msg === "TRUE";
+        stateEl.textContent = currentPower ? "ON" : "OFF";
+      }
+    });
+
+    btnEl.addEventListener("click", () => {
+      const next = currentPower ? "OFF" : "ON";
+      client.publish(TOPIC_CMD, next, { retain: true });
+    });
+
+    client.on("offline", () => {
+      statusEl.textContent = "Broker offline / reconnecting...";
+      btnEl.disabled = true;
+    });
   </script>
 </body>
 </html>
