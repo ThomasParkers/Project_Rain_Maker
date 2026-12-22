@@ -1,0 +1,299 @@
+#include <Arduino.h>
+#include <Wire.h>
+#include <time.h>
+
+#include "WiFi.h"
+#include "WiFiProv.h"
+#include "RMaker.h"
+
+#if defined(__has_include)
+  #if !__has_include(<Adafruit_GFX.h>)
+    #error "Missing Adafruit_GFX.h — install 'Adafruit GFX Library' in Library Manager."
+  #endif
+  #if !__has_include(<Adafruit_SSD1306.h>)
+    #sderror "Missing Adafruit_SSD1306.h — install 'Adafruit SSD1306' in Library Manager."
+  #endif
+  #if !__has_include(<Adafruit_AHTX0.h>)
+    #error "Missing Adafruit_AHTX0.h — install 'Adafruit AHTX0' in Library Manager."
+  #endif
+#endif
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Adafruit_AHTX0.h>
+
+// --- Available Classic ESP32 Pins ---
+#define I2C_SDA     21   // D21
+#define I2C_SCL     22   // D22
+static int LED_PIN    = 2;   // D2 (1 LED: red or green + 220-330 ohm resistor)
+static int RELAY_PIN  = 4;   // D4
+static int RESET_PIN  = 5;   // D5 (button to GND, internal pull-up)
+
+// Set to true if your relay module turns ON when GPIO4 is LOW
+const bool RELAY_ACTIVE_LOW = false;
+
+// --- OLED (128x64 I2C) ---
+#define SCREEN_WIDTH  128
+#define SCREEN_HEIGHT 64
+#define OLED_ADDR     0x3C
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+// --- AHT10 ---
+Adafruit_AHTX0 aht;
+bool aht_ready  = false;
+bool oled_ready = false;
+
+// --- RainMaker Provisioning ---
+const char* SERVICE_NAME = "PROV_RM_ESP32";
+const char* POP_PIN      = "abcd1234"; // Rotate per device for production
+
+// --- RainMaker Devices ---
+static Device* temp_dev  = nullptr;
+static Device* humid_dev = nullptr;
+static Switch* led_dev   = nullptr;
+static Switch* relay_dev = nullptr;
+
+// --- State & Timers ---
+bool led_state   = false;
+bool relay_state = false;
+float last_temp  = 0.0f;
+float last_humi  = 0.0f;
+
+unsigned long last_report_ms = 0;
+unsigned long last_oled_ms   = 0;
+const unsigned long REPORT_INTERVAL_MS = 60000; // 60 s
+const unsigned long OLED_INTERVAL_MS   = 15000; // 15 s
+int oled_page = 0;
+
+void setRelayOutput(bool on) {
+  if (RELAY_ACTIVE_LOW) {
+    digitalWrite(RELAY_PIN, on ? LOW : HIGH);
+  } else {
+    digitalWrite(RELAY_PIN, on ? HIGH : LOW);
+  }
+}
+
+void write_callback(Device* device, Param* param, const param_val_t val,
+                    void* priv_data, write_ctx_t* ctx) {
+  if (!device || !param) return;
+  const char* dev_name   = device->getDeviceName();
+  const char* param_name = param->getParamName();
+
+  if (strcmp(param_name, ESP_RMAKER_DEF_POWER_NAME) == 0) {
+    if (strcmp(dev_name, "LED") == 0) {
+      led_state = val.val.b;
+      digitalWrite(LED_PIN, led_state ? HIGH : LOW);
+      param->updateAndReport(val);
+      Serial.printf("LED -> %s\n", led_state ? "ON" : "OFF");
+    } else if (strcmp(dev_name, "Switch") == 0) {
+      relay_state = val.val.b;
+      setRelayOutput(relay_state);
+      param->updateAndReport(val);
+      Serial.printf("Relay -> %s\n", relay_state ? "ON" : "OFF");
+    }
+  }
+}
+
+void sysProvEvent(arduino_event_t* sys_event) {
+  if (!sys_event) return;
+  switch (sys_event->event_id) {
+#if defined(ARDUINO_EVENT_PROV_START)
+    case ARDUINO_EVENT_PROV_START:
+      Serial.printf("\nBLE Provisioning started: %s (PoP: %s)\n", SERVICE_NAME, POP_PIN);
+      WiFiProv.printQR(SERVICE_NAME, POP_PIN, "ble");
+      break;
+#endif
+#if defined(ARDUINO_EVENT_PROV_CRED_SUCCESS)
+    case ARDUINO_EVENT_PROV_CRED_SUCCESS:
+      Serial.println("\nWi-Fi credentials received. Connecting...");
+      break;
+#endif
+#if defined(ARDUINO_EVENT_WIFI_STA_GOT_IP)
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+      Serial.printf("\nConnected! IP: %s\n", WiFi.localIP().toString().c_str());
+      configTime(8 * 3600, 0, "pool.ntp.org", "time.nist.gov"); // UTC+8
+      break;
+#elif defined(ARDUINO_EVENT_STA_GOT_IP)
+    case ARDUINO_EVENT_STA_GOT_IP:
+      Serial.printf("\nConnected! IP: %s\n", WiFi.localIP().toString().c_str());
+      configTime(8 * 3600, 0, "pool.ntp.org", "time.nist.gov"); // UTC+8
+      break;
+#endif
+    default:
+      break;
+  }
+}
+
+void readAndReportSensor() {
+  if (!aht_ready) return;
+  sensors_event_t humidity_ev, temp_ev;
+  if (aht.getEvent(&humidity_ev, &temp_ev)) {
+    last_temp = temp_ev.temperature;
+    last_humi = humidity_ev.relative_humidity;
+    Serial.printf("AHT10 -> Temp: %.1f C, Humi: %.1f %%\n", last_temp, last_humi);
+    if (temp_dev)  temp_dev->updateAndReportParam("Temperature", last_temp);
+    if (humid_dev) humid_dev->updateAndReportParam("Humidity", last_humi);
+  }
+}
+
+void drawOledPage(int page) {
+  if (!oled_ready) return;
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+
+  if (page == 0) {
+    struct tm timeinfo;
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println("Date & Time (NTP)");
+    display.drawLine(0, 12, 127, 12, SSD1306_WHITE);
+
+    if (!getLocalTime(&timeinfo, 100)) {
+      display.setCursor(0, 28);
+      display.println("Waiting for NTP...");
+    } else {
+      char dateBuf[16], timeBuf[16];
+      strftime(dateBuf, sizeof(dateBuf), "%Y-%m-%d", &timeinfo);
+      strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", &timeinfo);
+      display.setTextSize(2);
+      display.setCursor(0, 20);
+      display.println(dateBuf);
+      display.setCursor(0, 44);
+      display.println(timeBuf);
+    }
+  } else if (page == 1) {
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println("Temperature / Humi");
+    display.drawLine(0, 12, 127, 12, SSD1306_WHITE);
+    display.setTextSize(2);
+    display.setCursor(0, 20);
+    display.printf("%.1f C", last_temp);
+    display.setTextSize(1);
+    display.setCursor(0, 48);
+    display.printf("Humidity: %.1f %%", last_humi);
+  } else {
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println("Humidity / Temp");
+    display.drawLine(0, 12, 127, 12, SSD1306_WHITE);
+    display.setTextSize(2);
+    display.setCursor(0, 20);
+    display.printf("%.1f %%", last_humi);
+    display.setTextSize(1);
+    display.setCursor(0, 48);
+    display.printf("Temp: %.1f C", last_temp);
+  }
+
+  display.display();
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(RESET_PIN, INPUT_PULLUP);
+  digitalWrite(LED_PIN, LOW);
+  setRelayOutput(false);
+
+  // Single I2C initialization shared by OLED and AHT10
+  Wire.begin(I2C_SDA, I2C_SCL);
+
+  oled_ready = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
+  if (!oled_ready) {
+    Serial.println("SSD1306 OLED not found at 0x3C!");
+  } else {
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(SSD1306_WHITE);
+    display.setCursor(0, 0);
+    display.println("RMaker ESP32 Starting...");
+    display.display();
+  }
+
+  aht_ready = aht.begin(&Wire);
+  if (!aht_ready) {
+    Serial.println("AHT10 not found at 0x38!");
+  }
+
+  Node my_node = RMaker.initNode("RMaker ESP32 AHT OLED");
+
+  temp_dev = new Device("Temperature", ESP_RMAKER_DEVICE_TEMP_SENSOR, nullptr);
+  temp_dev->addNameParam();
+  Param temp_param("Temperature", ESP_RMAKER_PARAM_TEMPERATURE, value(0.0f), PROP_FLAG_READ);
+  temp_dev->addParam(temp_param);
+  my_node.addDevice(*temp_dev);
+
+  humid_dev = new Device("Humidity", "esp.device.sensor", nullptr);
+  humid_dev->addNameParam();
+  Param humid_param("Humidity", "esp.param.humidity", value(0.0f), PROP_FLAG_READ);
+  humid_dev->addParam(humid_param);
+  my_node.addDevice(*humid_dev);
+
+  led_dev = new Switch("LED", &LED_PIN);
+  led_dev->addCb(write_callback);
+  my_node.addDevice(*led_dev);
+
+  relay_dev = new Switch("Switch", &RELAY_PIN);
+  relay_dev->addCb(write_callback);
+  my_node.addDevice(*relay_dev);
+
+  RMaker.enableOTA(OTA_USING_TOPICS);
+  RMaker.enableTZService();
+  RMaker.enableSchedule();
+  RMaker.enableScenes();
+  RMaker.enableSystemService(SYSTEM_SERV_FLAGS_ALL, 2, 2, 2);
+
+  RMaker.start();
+  WiFi.onEvent(sysProvEvent);
+
+#if defined(NETWORK_PROV_SECURITY_1)
+  const network_prov_security_t prov_sec = NETWORK_PROV_SECURITY_1;
+#else
+  const network_prov_security_t prov_sec = NETWORK_PROV_SECURITY;
+#endif
+
+  WiFiProv.beginProvision(NETWORK_PROV_SCHEME_BLE,
+                          NETWORK_PROV_SCHEME_HANDLER_NONE,
+                          prov_sec,
+                          POP_PIN,
+                          SERVICE_NAME);
+
+  readAndReportSensor();
+  drawOledPage(oled_page);
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  if (now - last_report_ms >= REPORT_INTERVAL_MS) {
+    last_report_ms = now;
+    readAndReportSensor();
+  }
+
+  if (now - last_oled_ms >= OLED_INTERVAL_MS) {
+    last_oled_ms = now;
+    oled_page = (oled_page + 1) % 3;
+    drawOledPage(oled_page);
+  }
+
+  // GPIO5 Reset button: >3s Wi-Fi reset, >10s factory reset
+  static unsigned long press_start = 0;
+  if (digitalRead(RESET_PIN) == LOW) {
+    if (press_start == 0) press_start = now;
+    if (now - press_start > 10000) {
+      Serial.println("Factory reset...");
+      RMakerFactoryReset(2);
+    }
+  } else if (press_start != 0) {
+    unsigned long held = now - press_start;
+    press_start = 0;
+    if (held > 3000) {
+      Serial.println("Wi-Fi reset...");
+      RMakerWiFiReset(2);
+    }
+  }
+
+  delay(50);
+}
